@@ -1,0 +1,137 @@
+# Reusable CI workflow for C# / .NET projects.
+#
+# How to call this workflow from another repository:
+#
+#   jobs:
+#     dotnet-ci:
+#       uses: BienTranNgoc/my-github-actions/.github/workflows/csharp-dotnet-ci.yml@main
+#       with:
+#         dotnet-version: "8.0.x"         # optional – defaults to "8.0.x"
+#         working-directory: "src"        # optional – defaults to "."
+#         solution-file: "MyApp.sln"      # optional – omit to let dotnet discover
+#       secrets:
+#         nuget-auth-token: ${{ secrets.NUGET_AUTH_TOKEN }}
+
+on:
+  workflow_call:
+    inputs:
+      # .NET SDK version to install, e.g. "6.0.x", "7.0.x", "8.0.x".
+      dotnet-version:
+        description: ".NET SDK version to use"
+        type: string
+        default: "8.0.x"
+        required: false
+
+      # Path to the directory that contains the solution or project file.
+      working-directory:
+        description: "Working directory for the .NET project"
+        type: string
+        default: "."
+        required: false
+
+      # Path to the solution (.sln) or project (.csproj) file.
+      # When omitted, dotnet commands will auto-discover the solution/project.
+      solution-file:
+        description: "Path to .sln or .csproj file (relative to working-directory)"
+        type: string
+        default: ""
+        required: false
+
+      # Build configuration – typically "Release" for CI.
+      build-configuration:
+        description: "Build configuration (Debug | Release)"
+        type: string
+        default: "Release"
+        required: false
+
+      # dotnet test verbosity level (quiet | minimal | normal | detailed | diagnostic).
+      test-verbosity:
+        description: "Test output verbosity"
+        type: string
+        default: "normal"
+        required: false
+
+      # Collect code coverage during tests. Requires a compatible test framework
+      # (e.g. xUnit, NUnit, MSTest) and the coverlet.collector NuGet package.
+      collect-coverage:
+        description: "Collect code coverage with Coverlet"
+        type: boolean
+        default: false
+        required: false
+
+    secrets:
+      # Personal access token or API key for a private NuGet feed.
+      # Used to authenticate additional package sources during restore.
+      nuget-auth-token:
+        description: "NuGet authentication token for private feeds"
+        required: false
+
+jobs:
+  dotnet-ci:
+    name: ".NET ${{ inputs.dotnet-version }} – C# CI"
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        # All steps run relative to the caller-supplied working directory.
+        working-directory: ${{ inputs.working-directory }}
+
+    env:
+      # The project/solution target passed to dotnet commands.
+      # Resolves to the explicit file when provided, otherwise empty (auto-discover).
+      SOLUTION_TARGET: ${{ inputs.solution-file }}
+
+    steps:
+      # ── 1. Check out the caller repository ──────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ── 2. Install the requested .NET SDK ────────────────────────────────────
+      - name: Set up .NET ${{ inputs.dotnet-version }}
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+
+      # ── 3. Configure private NuGet feed authentication (optional) ────────────
+      #        Skipped when the nuget-auth-token secret is not provided.
+      - name: Configure NuGet authentication
+        if: secrets.nuget-auth-token != ''
+        env:
+          NUGET_AUTH_TOKEN: ${{ secrets.nuget-auth-token }}
+        run: |
+          dotnet nuget update source github \
+            --username "${{ github.actor }}" \
+            --password "$NUGET_AUTH_TOKEN" \
+            --store-password-in-clear-text || true
+
+      # ── 4. Restore NuGet dependencies ────────────────────────────────────────
+      - name: Restore dependencies
+        run: dotnet restore ${{ env.SOLUTION_TARGET }}
+
+      # ── 5. Build the solution / project ──────────────────────────────────────
+      #        --no-restore avoids a redundant restore after the previous step.
+      - name: Build
+        run: |
+          dotnet build ${{ env.SOLUTION_TARGET }} \
+            --configuration ${{ inputs.build-configuration }} \
+            --no-restore
+
+      # ── 6. Run tests ──────────────────────────────────────────────────────────
+      #        --no-build uses the already-compiled output to save time.
+      - name: Test
+        run: |
+          dotnet test ${{ env.SOLUTION_TARGET }} \
+            --configuration ${{ inputs.build-configuration }} \
+            --no-build \
+            --verbosity ${{ inputs.test-verbosity }} \
+            ${{ inputs.collect-coverage && '--collect:"XPlat Code Coverage"' || '' }}
+
+      # ── 7. Upload code coverage report (only when collect-coverage is true) ──
+      - name: Upload coverage report
+        if: inputs.collect-coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          # dotnet test writes coverage XML files under TestResults directories.
+          path: "${{ inputs.working-directory }}/**/TestResults/**/*.xml"
+          retention-days: 14
