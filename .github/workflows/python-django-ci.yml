@@ -1,0 +1,101 @@
+# Reusable CI workflow for Python/Django applications.
+#
+# How to call this workflow from another repository:
+#
+#   jobs:
+#     django-ci:
+#       uses: BienTranNgoc/my-github-actions/.github/workflows/python-django-ci.yml@main
+#       with:
+#         python-version: "3.12"          # optional – defaults to "3.12"
+#         working-directory: "backend"    # optional – defaults to "."
+#       secrets:
+#         django-secret-key: ${{ secrets.DJANGO_SECRET_KEY }}
+#         database-url: ${{ secrets.DATABASE_URL }}
+
+on:
+  workflow_call:
+    inputs:
+      # The Python version to set up (e.g. "3.11", "3.12").
+      python-version:
+        description: "Python version to use"
+        type: string
+        default: "3.12"
+        required: false
+
+      # Path to the directory that contains manage.py and requirements files.
+      working-directory:
+        description: "Working directory for the Django project"
+        type: string
+        default: "."
+        required: false
+
+      # pip requirements file to install. Relative to working-directory.
+      requirements-file:
+        description: "Path to the pip requirements file"
+        type: string
+        default: "requirements.txt"
+        required: false
+
+    secrets:
+      # Django's SECRET_KEY setting (required for manage.py commands).
+      django-secret-key:
+        description: "Django SECRET_KEY value"
+        required: false
+
+      # Full database connection string, e.g. postgres://user:pass@host/db.
+      database-url:
+        description: "DATABASE_URL connection string"
+        required: false
+
+jobs:
+  django-ci:
+    name: "Python ${{ inputs.python-version }} – Django CI"
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        # All steps run relative to the caller-supplied working directory.
+        working-directory: ${{ inputs.working-directory }}
+
+    steps:
+      # ── 1. Check out the caller repository ──────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ── 2. Set up the requested Python version with pip caching ─────────────
+      - name: Set up Python ${{ inputs.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: "pip"
+          cache-dependency-path: "${{ inputs.working-directory }}/${{ inputs.requirements-file }}"
+
+      # ── 3. Install project dependencies ─────────────────────────────────────
+      - name: Install dependencies
+        run: pip install -r ${{ inputs.requirements-file }}
+
+      # ── 4. Install linting tools (flake8 + isort) ───────────────────────────
+      - name: Install linting tools
+        run: pip install flake8 isort
+
+      # ── 5. Run flake8 – style and syntax checks ──────────────────────────────
+      - name: Lint with flake8
+        run: |
+          # Stop the build if there are Python syntax errors or undefined names.
+          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+          # Treat all other issues as warnings; do not fail the build.
+          flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+
+      # ── 6. Check import ordering with isort ──────────────────────────────────
+      - name: Check import ordering with isort
+        run: isort --check-only --diff .
+
+      # ── 7. Run Django tests via manage.py ────────────────────────────────────
+      - name: Run Django tests
+        env:
+          # Expose secrets to Django via environment variables.
+          SECRET_KEY: ${{ secrets.django-secret-key }}
+          DATABASE_URL: ${{ secrets.database-url }}
+          # Use the in-memory SQLite backend when no DATABASE_URL is provided.
+          DJANGO_SETTINGS_MODULE: "config.settings"
+        run: python manage.py test --verbosity=2
