@@ -1,0 +1,62 @@
+name: Reusable - Deploy to GKE
+
+on:
+  workflow_call:
+    inputs:
+      service_name:
+        required: true
+        type: string
+      image_tag:
+        required: true
+        type: string
+      environment:
+        required: true
+        type: string   # staging | production
+    secrets:
+      GCP_SA_KEY:
+        required: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}   # GitHub Environment với protection rules
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Get GKE credentials
+        uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ecommerce-cluster-1
+          location: asia-southeast1
+
+      - name: Update image in Kustomize overlay
+        working-directory: k8s/overlays/${{ inputs.environment }}
+        run: |
+          kustomize edit set image \
+            ${{ inputs.service_name }}=${{ inputs.image_tag }}
+
+      - name: Apply to GKE
+        working-directory: k8s/overlays/${{ inputs.environment }}
+        run: kubectl apply -k .
+
+      - name: Wait for rollout
+        run: |
+          kubectl rollout status deployment/${{ inputs.service_name }} \
+            --timeout=300s
+
+      - name: Verify deployment
+        run: |
+          READY=$(kubectl get deployment ${{ inputs.service_name }} \
+            -o jsonpath='{.status.readyReplicas}')
+          echo "Ready replicas: ${READY}"
+          if [ "${READY}" -lt "1" ]; then
+            echo "Deployment failed!"
+            kubectl rollout undo deployment/${{ inputs.service_name }}
+            exit 1
+          fi
